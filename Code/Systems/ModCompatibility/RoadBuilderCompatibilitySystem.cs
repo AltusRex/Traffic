@@ -2,6 +2,7 @@
 using Game;
 using Game.Common;
 using Game.Net;
+using Game.Prefabs;
 using Traffic.Components;
 using Traffic.Components.LaneConnections;
 using Traffic.Components.PrioritySigns;
@@ -66,6 +67,11 @@ namespace Traffic.Systems.ModCompatibility
                 modifiedPrioritiesTypeHandle = SystemAPI.GetComponentTypeHandle<ModifiedPriorities>(true),
                 laneConnectionsTypeHandle = SystemAPI.GetBufferTypeHandle<ModifiedLaneConnections>(true),
                 lanePriorityTypeHandle = SystemAPI.GetBufferTypeHandle<LanePriority>(true),
+                edgeData = SystemAPI.GetComponentLookup<Edge>(true),
+                compositionData = SystemAPI.GetComponentLookup<Composition>(true),
+                netCompositionData = SystemAPI.GetComponentLookup<NetCompositionData>(true),
+                netCompositionLaneBuffer = SystemAPI.GetBufferLookup<NetCompositionLane>(true),
+                generatedConnectionBuffer = SystemAPI.GetBufferLookup<GeneratedConnection>(true),
                 commandBuffer = ecb,
             }.Schedule(_query, Dependency);
             jobHandle.Complete();
