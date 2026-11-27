@@ -5729,6 +5729,94 @@ namespace Traffic.Systems
                 return roadTypes;
             }
             
+            /*NON-STOCK: junctionless ramps on divided roads*/
+            /// <summary>
+            /// A node qualifies when it joins exactly two divided (separated carriageway) two-way road edges and one
+            /// one-way road edge that sits on the traffic side and flows with the carriageway it joins or leaves.
+            /// Traffic lights, roundabouts and level crossings at the node opt it out.
+            /// </summary>
+            private bool IsJunctionlessRampNode(StackList<EdgeIteratorValueSorted> edges) {
+                if (edges.Length != 3)
+                {
+                    return false;
+                }
+                const CompositionFlags.General blockingFlags = CompositionFlags.General.TrafficLights | CompositionFlags.General.Roundabout | CompositionFlags.General.LevelCrossing;
+                int rampIndex = -1;
+                bool rampFlowsIn = false;
+                for (int i = 0; i < edges.Length; i++)
+                {
+                    EdgeIteratorValueSorted value = edges[i];
+                    if (value.m_Middle || !m_CompositionData.HasComponent(value.m_Edge))
+                    {
+                        return false;
+                    }
+                    Composition composition = m_CompositionData[value.m_Edge];
+                    if (!m_RoadData.HasComponent(composition.m_Edge))
+                    {
+                        return false;
+                    }
+                    NetCompositionData edgeData = m_PrefabCompositionData[composition.m_Edge];
+                    NetCompositionData nodeData = m_PrefabCompositionData[value.m_End ? composition.m_EndNode : composition.m_StartNode];
+                    if ((nodeData.m_Flags.m_General & blockingFlags) != 0)
+                    {
+                        return false;
+                    }
+                    bool forward = (edgeData.m_State & CompositionState.HasForwardRoadLanes) != 0;
+                    bool backward = (edgeData.m_State & CompositionState.HasBackwardRoadLanes) != 0;
+                    if ((edgeData.m_State & CompositionState.SeparatedCarriageways) != 0)
+                    {
+                        if (!(forward && backward))
+                        {
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        if (forward == backward || rampIndex != -1)
+                        {
+                            return false;
+                        }
+                        rampIndex = i;
+                        // forward lanes run from the start node to the end node
+                        rampFlowsIn = forward == value.m_End;
+                    }
+                }
+                if (rampIndex == -1)
+                {
+                    return false;
+                }
+                float2 rampDir = AwayFromNodeDirection(edges[rampIndex]);
+                float2 mainDir = default(float2);
+                float bestDot = float.MaxValue;
+                for (int i = 0; i < edges.Length; i++)
+                {
+                    if (i == rampIndex)
+                    {
+                        continue;
+                    }
+                    float2 dir = AwayFromNodeDirection(edges[i]);
+                    float d = math.dot(rampDir, dir);
+                    if (d < bestDot)
+                    {
+                        bestDot = d;
+                        mainDir = dir;
+                    }
+                }
+                // mainDir: the main road edge that ramp traffic continues onto (on-ramp) or arrives from (off-ramp)
+                float side = math.dot(rampDir, new float2(mainDir.y, -mainDir.x)); // > 0: ramp lies right of mainDir
+                if (m_LeftHandTraffic)
+                {
+                    side = -side;
+                }
+                return rampFlowsIn ? side > 0.01f : side < -0.01f;
+            }
+
+            private float2 AwayFromNodeDirection(EdgeIteratorValueSorted value) {
+                Bezier4x3 bezier = m_CurveData[value.m_Edge].m_Bezier;
+                float2 dir = value.m_End ? -MathUtils.EndTangent(bezier).xz : MathUtils.StartTangent(bezier).xz;
+                return math.normalizesafe(dir);
+            }
+
             private void GetNodeConnectPositions(Entity owner, float curvePosition, NativeList<ConnectPosition> sourceBuffer, NativeList<ConnectPosition> targetBuffer, bool includeAnchored, ref int groupIndex,
                 out float middleRadius, out float roundaboutSize, out CompositionFlags intersectionFlags
             ) {
@@ -5748,11 +5836,13 @@ namespace Traffic.Systems
                 EdgeIterator edgeIterator = new EdgeIterator(Entity.Null, owner, m_Edges, m_EdgeData, m_TempData, m_HiddenData);
                 StackList<EdgeIteratorValueSorted> list = stackalloc EdgeIteratorValueSorted[edgeIterator.GetMaxCount()];
                 edgeIterator.AddSorted(ref m_BuildOrderData, ref list);
+                /*NON-STOCK: junctionless ramps on divided roads*/
+                bool junctionlessRamp = IsJunctionlessRampNode(list);
                 for (int i = 0; i < list.Length; i++)
                 {
                     EdgeIteratorValueSorted edgeIteratorValueSorted = list[i];
                     Logger.DebugLaneSystem($"(GetNodeConnectPos) Iterating edges of ({owner}): {edgeIteratorValueSorted.m_Edge} isTemp: {m_TempData.HasComponent(edgeIteratorValueSorted.m_Edge)} isEnd: {edgeIteratorValueSorted.m_End} isMiddle: {edgeIteratorValueSorted.m_Middle}");
-                    GetNodeConnectPositions(owner, edgeIteratorValueSorted.m_Edge, edgeIteratorValueSorted.m_End, groupIndex++, curvePosition, elevation, prefabGeometryData, sourceBuffer, targetBuffer, includeAnchored, ref middleRadius, ref roundaboutSize, ref intersectionFlags, ref anchorPrefabs);
+                    GetNodeConnectPositions(owner, edgeIteratorValueSorted.m_Edge, edgeIteratorValueSorted.m_End, groupIndex++, curvePosition, elevation, prefabGeometryData, sourceBuffer, targetBuffer, includeAnchored, junctionlessRamp, ref middleRadius, ref roundaboutSize, ref intersectionFlags, ref anchorPrefabs);
                     hasConnectedEdges = true;
                 }
                 
@@ -5835,13 +5925,18 @@ namespace Traffic.Systems
             }
 
             private unsafe void GetNodeConnectPositions(Entity node, Entity edge, bool isEnd, int groupIndex, float curvePosition, float2 elevation, NetGeometryData prefabGeometryData,
-                NativeList<ConnectPosition> sourceBuffer, NativeList<ConnectPosition> targetBuffer, bool includeAnchored, ref float middleRadius, ref float roundaboutSize, ref CompositionFlags intersectionFlags,
+                NativeList<ConnectPosition> sourceBuffer, NativeList<ConnectPosition> targetBuffer, bool includeAnchored, bool forceHighwayRules, ref float middleRadius, ref float roundaboutSize, ref CompositionFlags intersectionFlags,
                 ref NativeParallelHashSet<Entity> anchorPrefabs
             ) {
                 Composition composition = m_CompositionData[edge];
                 PrefabRef prefabRef = m_PrefabRefData[edge];
                 CompositionData compositionData = GetCompositionData(composition.m_Edge);
                 NetCompositionData netCompositionData = m_PrefabCompositionData[composition.m_Edge];
+                if (forceHighwayRules)
+                {
+                    /*NON-STOCK: junctionless ramps, treat this node like a highway split or merge*/
+                    compositionData.m_RoadFlags |= Game.Prefabs.RoadFlags.UseHighwayRules;
+                }
                 NetCompositionData netCompositionData2 = m_PrefabCompositionData[isEnd ? composition.m_EndNode : composition.m_StartNode];
                 NetGeometryData netGeometryData = m_PrefabGeometryData[prefabRef.m_Prefab];
                 DynamicBuffer<NetCompositionLane> netCompositionLanes = m_PrefabCompositionLanes[composition.m_Edge];
