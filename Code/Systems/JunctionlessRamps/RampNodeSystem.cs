@@ -14,8 +14,9 @@ using Unity.Mathematics;
 namespace Traffic.Systems.JunctionlessRamps
 {
     /// <summary>
-    /// NON-STOCK: sets up junctionless ramp nodes. A ramp node joins two divided two-way road edges and one one-way road
-    /// on the traffic side at a shallow angle, flowing with the carriageway it joins or leaves (same rule as
+    /// NON-STOCK: sets up junctionless ramp nodes. A ramp node joins two divided two-way road edges (any road types) and
+    /// one or two one-way roads on the traffic side at a shallow angle, flowing with the carriageway they join or leave,
+    /// two ramps on opposite sides (same rule as
     /// Traffic_LaneSystem.IsJunctionlessRampNode). On those nodes it removes the traffic lights and crosswalks with the
     /// vanilla upgrade flags, and undoes its own changes when the node stops qualifying.
     /// A traffic light or all-way stop upgrade placed by the player opts the node out.
@@ -100,7 +101,7 @@ namespace Traffic.Systems.JunctionlessRamps
         }
 
         private bool IsRampNode(Entity node) {
-            if (_ends.Count != 3)
+            if (_ends.Count < 3 || _ends.Count > 4)
             {
                 return false;
             }
@@ -109,8 +110,8 @@ namespace Traffic.Systems.JunctionlessRamps
             {
                 return false; // player asked for signals here
             }
-            int rampIndex = -1;
-            bool rampFlowsIn = false;
+            int main0 = -1, main1 = -1, ramp0 = -1, ramp1 = -1;
+            bool ramp0FlowsIn = false, ramp1FlowsIn = false;
             for (int i = 0; i < _ends.Count; i++)
             {
                 (Entity edge, bool isEnd) = _ends[i];
@@ -133,38 +134,48 @@ namespace Traffic.Systems.JunctionlessRamps
                     {
                         return false;
                     }
+                    if (main0 == -1) main0 = i;
+                    else if (main1 == -1) main1 = i;
+                    else return false;
                 }
                 else
                 {
-                    if (forward == backward || rampIndex != -1)
+                    if (forward == backward)
                     {
                         return false;
                     }
-                    rampIndex = i;
-                    rampFlowsIn = forward == isEnd;
+                    bool flowsIn = forward == isEnd;
+                    if (ramp0 == -1) { ramp0 = i; ramp0FlowsIn = flowsIn; }
+                    else if (ramp1 == -1) { ramp1 = i; ramp1FlowsIn = flowsIn; }
+                    else return false;
                 }
             }
-            if (rampIndex == -1)
+            if (main1 == -1 || ramp0 == -1)
             {
                 return false;
             }
-            float2 rampDir = AwayFromNode(_ends[rampIndex]);
-            float2 mainDir = default;
-            float bestDot = float.MaxValue;
-            for (int i = 0; i < _ends.Count; i++)
+            float2 referenceDir = AwayFromNode(_ends[main0]);
+            if (!CheckRamp(ramp0, ramp0FlowsIn, main0, main1, referenceDir, out float lateral0))
             {
-                if (i == rampIndex)
-                {
-                    continue;
-                }
-                float2 dir = AwayFromNode(_ends[i]);
-                float d = math.dot(rampDir, dir);
-                if (d < bestDot)
-                {
-                    bestDot = d;
-                    mainDir = dir;
-                }
+                return false;
             }
+            if (ramp1 != -1 && (!CheckRamp(ramp1, ramp1FlowsIn, main0, main1, referenceDir, out float lateral1) || lateral0 * lateral1 >= 0f))
+            {
+                return false; // second ramp must be on the other side of the road
+            }
+            return true;
+        }
+
+        private bool CheckRamp(int ramp, bool rampFlowsIn, int main0, int main1, float2 referenceDir, out float lateral) {
+            float2 rampDir = AwayFromNode(_ends[ramp]);
+            float2 dir0 = AwayFromNode(_ends[main0]);
+            float2 dir1 = AwayFromNode(_ends[main1]);
+            float dot0 = math.dot(rampDir, dir0);
+            float dot1 = math.dot(rampDir, dir1);
+            bool useFirst = dot0 <= dot1;
+            float2 mainDir = useFirst ? dir0 : dir1;
+            float bestDot = useFirst ? dot0 : dot1;
+            lateral = math.dot(rampDir, new float2(referenceDir.y, -referenceDir.x));
             if (bestDot > -kMinCos)
             {
                 return false;

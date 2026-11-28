@@ -5730,29 +5730,33 @@ namespace Traffic.Systems
             }
             
             /*NON-STOCK: junctionless ramps on divided roads*/
-            /// <summary>
-            /// A node qualifies when it joins exactly two divided (separated carriageway) two-way road edges and one
-            /// one-way road edge that sits on the traffic side, meets the main road at a shallow angle (40 degrees or less)
-            /// and flows with the carriageway it joins or leaves.
-            /// Traffic lights, roundabouts and level crossings at the node opt it out.
-            /// </summary>
             // cos(40 degrees): the widest angle between a ramp and the main road that still counts as a ramp
             private const float kJunctionlessRampMinCos = 0.766f;
 
             private bool IsJunctionlessRampNode(StackList<EdgeIteratorValueSorted> edges) {
-                return IsJunctionlessRampNode(edges, out _, out _);
+                return IsJunctionlessRampNode(edges, out _, out _, out _, out _);
             }
 
-            private bool IsJunctionlessRampNode(StackList<EdgeIteratorValueSorted> edges, out Entity rampEdge, out Entity mainEdge) {
-                rampEdge = Entity.Null;
-                mainEdge = Entity.Null;
-                if (edges.Length != 3)
+            /// <summary>
+            /// A node qualifies when it joins exactly two divided (separated carriageway) two-way road edges, which may be
+            /// different road types (e.g. 6 lanes becoming 4), and one or two one-way road edges (ramps). Each ramp must meet
+            /// the main road at a shallow angle (40 degrees or less), sit on the traffic side and flow with the carriageway
+            /// it joins or leaves; two ramps must be on opposite sides of the main road.
+            /// Traffic lights, roundabouts and level crossings at the node opt it out.
+            /// rampEdge2/mainEdge2 are Entity.Null when there is only one ramp.
+            /// </summary>
+            private bool IsJunctionlessRampNode(StackList<EdgeIteratorValueSorted> edges, out Entity rampEdge1, out Entity mainEdge1, out Entity rampEdge2, out Entity mainEdge2) {
+                rampEdge1 = Entity.Null;
+                mainEdge1 = Entity.Null;
+                rampEdge2 = Entity.Null;
+                mainEdge2 = Entity.Null;
+                if (edges.Length < 3 || edges.Length > 4)
                 {
                     return false;
                 }
                 const CompositionFlags.General blockingFlags = CompositionFlags.General.TrafficLights | CompositionFlags.General.Roundabout | CompositionFlags.General.LevelCrossing;
-                int rampIndex = -1;
-                bool rampFlowsIn = false;
+                int main0 = -1, main1 = -1, ramp0 = -1, ramp1 = -1;
+                bool ramp0FlowsIn = false, ramp1FlowsIn = false;
                 for (int i = 0; i < edges.Length; i++)
                 {
                     EdgeIteratorValueSorted value = edges[i];
@@ -5779,69 +5783,78 @@ namespace Traffic.Systems
                         {
                             return false;
                         }
+                        if (main0 == -1) main0 = i;
+                        else if (main1 == -1) main1 = i;
+                        else return false;
                     }
                     else
                     {
-                        if (forward == backward || rampIndex != -1)
+                        if (forward == backward)
                         {
                             return false;
                         }
-                        rampIndex = i;
                         // forward lanes run from the start node to the end node
-                        rampFlowsIn = forward == value.m_End;
+                        bool flowsIn = forward == value.m_End;
+                        if (ramp0 == -1) { ramp0 = i; ramp0FlowsIn = flowsIn; }
+                        else if (ramp1 == -1) { ramp1 = i; ramp1FlowsIn = flowsIn; }
+                        else return false;
                     }
                 }
-                if (rampIndex == -1)
+                if (main1 == -1 || ramp0 == -1)
                 {
                     return false;
                 }
-                float2 rampDir = AwayFromNodeDirection(edges[rampIndex]);
-                float2 mainDir = default(float2);
-                Entity bestMain = Entity.Null;
-                float bestDot = float.MaxValue;
-                for (int i = 0; i < edges.Length; i++)
+                float2 referenceDir = AwayFromNodeDirection(edges[main0]);
+                if (!CheckRamp(edges, ramp0, ramp0FlowsIn, main0, main1, referenceDir, out mainEdge1, out float lateral0))
                 {
-                    if (i == rampIndex)
-                    {
-                        continue;
-                    }
-                    float2 dir = AwayFromNodeDirection(edges[i]);
-                    float d = math.dot(rampDir, dir);
-                    if (d < bestDot)
-                    {
-                        bestDot = d;
-                        mainDir = dir;
-                        bestMain = edges[i].m_Edge;
-                    }
+                    return false;
                 }
-                // Only shallow joins count as ramps; a near-perpendicular side road stays a normal intersection.
-                // bestDot is -1 when the ramp runs exactly along the main road, 0 when perpendicular.
+                rampEdge1 = edges[ramp0].m_Edge;
+                if (ramp1 != -1)
+                {
+                    if (!CheckRamp(edges, ramp1, ramp1FlowsIn, main0, main1, referenceDir, out mainEdge2, out float lateral1) || lateral0 * lateral1 >= 0f)
+                    {
+                        return false; // second ramp must be on the other side of the road
+                    }
+                    rampEdge2 = edges[ramp1].m_Edge;
+                }
+                return true;
+            }
+
+            private bool CheckRamp(StackList<EdgeIteratorValueSorted> edges, int ramp, bool rampFlowsIn, int main0, int main1, float2 referenceDir, out Entity mainEdge, out float lateral) {
+                float2 rampDir = AwayFromNodeDirection(edges[ramp]);
+                float2 dir0 = AwayFromNodeDirection(edges[main0]);
+                float2 dir1 = AwayFromNodeDirection(edges[main1]);
+                float dot0 = math.dot(rampDir, dir0);
+                float dot1 = math.dot(rampDir, dir1);
+                // the main edge the ramp continues onto (on-ramp) or arrives from (off-ramp)
+                bool useFirst = dot0 <= dot1;
+                float2 mainDir = useFirst ? dir0 : dir1;
+                float bestDot = useFirst ? dot0 : dot1;
+                mainEdge = edges[useFirst ? main0 : main1].m_Edge;
+                lateral = math.dot(rampDir, new float2(referenceDir.y, -referenceDir.x));
+                // only shallow joins count; bestDot is -1 when the ramp runs along the main road, 0 when perpendicular
                 if (bestDot > -kJunctionlessRampMinCos)
                 {
                     return false;
                 }
-                // mainDir: the main road edge that ramp traffic continues onto (on-ramp) or arrives from (off-ramp)
                 float side = math.dot(rampDir, new float2(mainDir.y, -mainDir.x)); // > 0: ramp lies right of mainDir
                 if (m_LeftHandTraffic)
                 {
                     side = -side;
                 }
-                if (!(rampFlowsIn ? side > 0.01f : side < -0.01f))
-                {
-                    return false;
-                }
-                rampEdge = edges[rampIndex].m_Edge;
-                mainEdge = bestMain;
-                return true;
+                return rampFlowsIn ? side > 0.01f : side < -0.01f;
             }
 
             private Entity m_RampCacheNode;
             private bool m_RampCacheIsRamp;
-            private Entity m_RampCacheRampEdge;
-            private Entity m_RampCacheMainEdge;
+            private Entity m_RampCacheRampEdge1;
+            private Entity m_RampCacheMainEdge1;
+            private Entity m_RampCacheRampEdge2;
+            private Entity m_RampCacheMainEdge2;
 
             /// <summary>
-            /// At a junctionless ramp node the ramp only connects to the near carriageway (the main edge it merges onto or
+            /// At a junctionless ramp node each ramp only connects to the near carriageway (the main edge it merges onto or
             /// splits from), and main road traffic cannot U-turn across the median.
             /// </summary>
             private bool IsBlockedAtRampNode(Entity node, Entity sourceEdge, Entity targetEdge, bool isUTurn) {
@@ -5849,14 +5862,16 @@ namespace Traffic.Systems
                 {
                     m_RampCacheNode = node;
                     m_RampCacheIsRamp = false;
-                    m_RampCacheRampEdge = Entity.Null;
-                    m_RampCacheMainEdge = Entity.Null;
+                    m_RampCacheRampEdge1 = Entity.Null;
+                    m_RampCacheMainEdge1 = Entity.Null;
+                    m_RampCacheRampEdge2 = Entity.Null;
+                    m_RampCacheMainEdge2 = Entity.Null;
                     if (m_Edges.HasBuffer(node) && m_NodeData.HasComponent(node))
                     {
                         EdgeIterator edgeIterator = new EdgeIterator(Entity.Null, node, m_Edges, m_EdgeData, m_TempData, m_HiddenData);
                         StackList<EdgeIteratorValueSorted> list = stackalloc EdgeIteratorValueSorted[edgeIterator.GetMaxCount()];
                         edgeIterator.AddSorted(ref m_BuildOrderData, ref list);
-                        m_RampCacheIsRamp = IsJunctionlessRampNode(list, out m_RampCacheRampEdge, out m_RampCacheMainEdge);
+                        m_RampCacheIsRamp = IsJunctionlessRampNode(list, out m_RampCacheRampEdge1, out m_RampCacheMainEdge1, out m_RampCacheRampEdge2, out m_RampCacheMainEdge2);
                     }
                 }
                 if (!m_RampCacheIsRamp)
@@ -5867,13 +5882,13 @@ namespace Traffic.Systems
                 {
                     return true;
                 }
-                if (sourceEdge == m_RampCacheRampEdge)
+                if (sourceEdge == m_RampCacheRampEdge1 || sourceEdge == m_RampCacheRampEdge2)
                 {
-                    return targetEdge != m_RampCacheMainEdge;
+                    return targetEdge != (sourceEdge == m_RampCacheRampEdge1 ? m_RampCacheMainEdge1 : m_RampCacheMainEdge2);
                 }
-                if (targetEdge == m_RampCacheRampEdge)
+                if (targetEdge == m_RampCacheRampEdge1 || targetEdge == m_RampCacheRampEdge2)
                 {
-                    return sourceEdge != m_RampCacheMainEdge;
+                    return sourceEdge != (targetEdge == m_RampCacheRampEdge1 ? m_RampCacheMainEdge1 : m_RampCacheMainEdge2);
                 }
                 return false;
             }
