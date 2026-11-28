@@ -162,11 +162,12 @@ namespace Traffic.Systems.JunctionlessRamps
                 }
                 bool forward = (edgeData.m_State & CompositionState.HasForwardRoadLanes) != 0;
                 bool backward = (edgeData.m_State & CompositionState.HasBackwardRoadLanes) != 0;
-                if ((edgeData.m_State & CompositionState.SeparatedCarriageways) != 0)
+                // classify by direction first: plain one-way roads also carry SeparatedCarriageways
+                if (forward && backward)
                 {
-                    if (!(forward && backward))
+                    if ((edgeData.m_State & CompositionState.SeparatedCarriageways) == 0)
                     {
-                        return false;
+                        return false; // undivided two-way road
                     }
                     if (main0 == -1) main0 = i;
                     else if (main1 == -1) main1 = i;
@@ -174,7 +175,7 @@ namespace Traffic.Systems.JunctionlessRamps
                 }
                 else
                 {
-                    if (forward == backward)
+                    if (!forward && !backward)
                     {
                         return false;
                     }
