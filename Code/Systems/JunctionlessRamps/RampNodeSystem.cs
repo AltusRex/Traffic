@@ -233,7 +233,10 @@ namespace Traffic.Systems.JunctionlessRamps
             bool changed = false;
             JunctionlessRampNode marker = hasMarker ? EntityManager.GetComponentData<JunctionlessRampNode>(node) : default;
             Upgraded nodeUpgraded = EntityManager.TryGetComponent(node, out Upgraded u) ? u : default;
-            if ((nodeUpgraded.m_Flags.m_General & CompositionFlags.General.RemoveTrafficLights) == 0)
+            // Only add a removal flag where it removes something right now. Vanilla strips removal flags that have no
+            // effect (e.g. RemoveCrosswalk on a plain-join end made by RampMedian) as obsolete, and re-adding them would
+            // loop the node through recomposition every few frames.
+            if ((nodeUpgraded.m_Flags.m_General & CompositionFlags.General.RemoveTrafficLights) == 0 && AnyEndHas(CompositionFlags.General.TrafficLights))
             {
                 nodeUpgraded.m_Flags.m_General |= CompositionFlags.General.RemoveTrafficLights;
                 SetUpgraded(node, nodeUpgraded);
@@ -244,7 +247,7 @@ namespace Traffic.Systems.JunctionlessRamps
             {
                 Upgraded edgeUpgraded = EntityManager.TryGetComponent(edge, out Upgraded eu) ? eu : default;
                 ref CompositionFlags.Side side = ref (CrosswalkSideIsLeft(edge, isEnd) ? ref edgeUpgraded.m_Flags.m_Left : ref edgeUpgraded.m_Flags.m_Right);
-                if ((side & CompositionFlags.Side.RemoveCrosswalk) != 0)
+                if ((side & CompositionFlags.Side.RemoveCrosswalk) != 0 || !EndHas(edge, isEnd, CompositionFlags.General.Crosswalk))
                 {
                     continue;
                 }
@@ -334,6 +337,23 @@ namespace Traffic.Systems.JunctionlessRamps
                 return (nodeData.m_Flags.m_General & CompositionFlags.General.Invert) != 0;
             }
             return !isEnd;
+        }
+
+        private bool AnyEndHas(CompositionFlags.General flag) {
+            foreach ((Entity edge, bool isEnd) in _ends)
+            {
+                if (EndHas(edge, isEnd, flag))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private bool EndHas(Entity edge, bool isEnd, CompositionFlags.General flag) {
+            return EntityManager.TryGetComponent(edge, out Composition composition) &&
+                EntityManager.TryGetComponent(isEnd ? composition.m_EndNode : composition.m_StartNode, out NetCompositionData nodeData) &&
+                (nodeData.m_Flags.m_General & flag) != 0;
         }
 
         private static void ClearCrosswalkFlag(ref Upgraded upgraded, bool left) {
