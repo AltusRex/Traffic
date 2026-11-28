@@ -61,7 +61,12 @@ namespace Traffic.Systems.JunctionlessRamps
 
         private void ProcessNode(Entity node) {
             bool hasMarker = EntityManager.HasComponent<JunctionlessRampNode>(node);
-            bool eligible = CollectEnds(node) && IsRampNode(node);
+            bool collected = CollectEnds(node);
+            bool eligible = collected && IsRampNode(node);
+            if (collected && (_ends.Count == 3 || _ends.Count == 4))
+            {
+                LogNode(node, eligible);
+            }
             if (eligible)
             {
                 Apply(node, hasMarker);
@@ -70,6 +75,35 @@ namespace Traffic.Systems.JunctionlessRamps
             {
                 Undo(node);
             }
+        }
+
+        /// <summary>Diagnostics: one line per 3-4 way node so ramp detection can be checked in Traffic.Mod.log.</summary>
+        private void LogNode(Entity node, bool eligible) {
+            var sb = new System.Text.StringBuilder();
+            sb.Append($"[JunctionlessRamps] node {node} eligible={eligible} edges={_ends.Count}");
+            if (EntityManager.TryGetComponent(node, out Upgraded nu))
+            {
+                sb.Append($" nodeUpgraded={nu.m_Flags.m_General}");
+            }
+            foreach ((Entity edge, bool isEnd) in _ends)
+            {
+                sb.Append($" | {edge} end={isEnd}");
+                if (EntityManager.TryGetComponent(edge, out Composition c) && EntityManager.TryGetComponent(c.m_Edge, out NetCompositionData d))
+                {
+                    sb.Append($" state={d.m_State} road={EntityManager.HasComponent<RoadComposition>(c.m_Edge)}");
+                    if (EntityManager.TryGetComponent(isEnd ? c.m_EndNode : c.m_StartNode, out NetCompositionData nd))
+                    {
+                        sb.Append($" nodeFlags={nd.m_Flags.m_General}");
+                    }
+                }
+                else
+                {
+                    sb.Append(" noComposition");
+                }
+                float2 dir = AwayFromNode((edge, isEnd));
+                sb.Append($" dir=({dir.x:F2},{dir.y:F2})");
+            }
+            Logger.Info(sb.ToString());
         }
 
         private bool CollectEnds(Entity node) {
