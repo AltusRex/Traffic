@@ -75,6 +75,9 @@ namespace Traffic
             // VanillaSystemHelpers.ModifyLaneSystemUpdateRequirements(updateSystem.World.GetOrCreateSystemManaged<LaneSystem>());
             updateSystem.World.GetOrCreateSystemManaged<LaneSystem>().Enabled = false;
             updateSystem.UpdateBefore<TrafficLaneSystem, LaneSystem>(SystemUpdatePhase.Modification4);
+            /*NON-STOCK: junctionless ramps*/
+            updateSystem.UpdateBefore<Traffic.Systems.JunctionlessRamps.RampNodeSystem, TrafficLaneSystem>(SystemUpdatePhase.Modification4);
+            updateSystem.UpdateAt<Traffic.Systems.JunctionlessRamps.RampNodeRefreshSystem>(SystemUpdatePhase.Modification1);
             updateSystem.UpdateBefore<SyncCustomLaneConnectionsSystem, TrafficLaneSystem>(SystemUpdatePhase.Modification4);
             updateSystem.UpdateBefore<SyncCustomPrioritiesSystem, TrafficLaneSystem>(SystemUpdatePhase.Modification4);
             

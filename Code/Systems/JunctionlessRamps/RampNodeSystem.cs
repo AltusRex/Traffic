@@ -1,0 +1,347 @@
+﻿using System.Collections.Generic;
+using Colossal.Mathematics;
+using Game;
+using Game.City;
+using Game.Common;
+using Game.Net;
+using Game.Prefabs;
+using Game.Tools;
+using Traffic.Components;
+using Unity.Collections;
+using Unity.Entities;
+using Unity.Mathematics;
+
+namespace Traffic.Systems.JunctionlessRamps
+{
+    /// <summary>
+    /// NON-STOCK: sets up junctionless ramp nodes. A ramp node joins two divided two-way road edges and one one-way road
+    /// on the traffic side at a shallow angle, flowing with the carriageway it joins or leaves (same rule as
+    /// Traffic_LaneSystem.IsJunctionlessRampNode). On those nodes it removes the traffic lights and crosswalks with the
+    /// vanilla upgrade flags, and undoes its own changes when the node stops qualifying.
+    /// A traffic light or all-way stop upgrade placed by the player opts the node out.
+    /// Runs after composition selection (Modification4, before the lane system); changes are picked up on the next frame
+    /// through <see cref="RampNodeRefreshSystem"/>.
+    /// </summary>
+    public partial class RampNodeSystem : GameSystemBase
+    {
+        // cos(40 degrees), keep in sync with Traffic_LaneSystem.kJunctionlessRampMinCos
+        private const float kMinCos = 0.766f;
+
+        private EntityQuery _updatedNodes;
+        private CityConfigurationSystem _cityConfigurationSystem;
+        private RampNodeRefreshSystem _refreshSystem;
+        private readonly List<(Entity edge, bool isEnd)> _ends = new List<(Entity, bool)>(4);
+
+        protected override void OnCreate() {
+            base.OnCreate();
+            _cityConfigurationSystem = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
+            _refreshSystem = World.GetOrCreateSystemManaged<RampNodeRefreshSystem>();
+            _updatedNodes = SystemAPI.QueryBuilder()
+                .WithAll<Node, ConnectedEdge, Updated>()
+                .WithNone<Temp, Deleted>()
+                .Build();
+            RequireForUpdate(_updatedNodes);
+        }
+
+        protected override void OnUpdate() {
+            NativeArray<Entity> nodes = _updatedNodes.ToEntityArray(Allocator.Temp);
+            try
+            {
+                for (int i = 0; i < nodes.Length; i++)
+                {
+                    ProcessNode(nodes[i]);
+                }
+            }
+            finally
+            {
+                nodes.Dispose();
+            }
+        }
+
+        private void ProcessNode(Entity node) {
+            bool hasMarker = EntityManager.HasComponent<JunctionlessRampNode>(node);
+            bool eligible = CollectEnds(node) && IsRampNode(node);
+            if (eligible)
+            {
+                Apply(node, hasMarker);
+            }
+            else if (hasMarker)
+            {
+                Undo(node);
+            }
+        }
+
+        private bool CollectEnds(Entity node) {
+            _ends.Clear();
+            DynamicBuffer<ConnectedEdge> edges = EntityManager.GetBuffer<ConnectedEdge>(node, true);
+            for (int i = 0; i < edges.Length; i++)
+            {
+                Entity edge = edges[i].m_Edge;
+                if (EntityManager.HasComponent<Deleted>(edge) || EntityManager.HasComponent<Temp>(edge) || !EntityManager.HasComponent<Edge>(edge))
+                {
+                    continue;
+                }
+                Edge e = EntityManager.GetComponentData<Edge>(edge);
+                if (e.m_Start == node)
+                {
+                    _ends.Add((edge, false));
+                }
+                else if (e.m_End == node)
+                {
+                    _ends.Add((edge, true));
+                }
+                else
+                {
+                    // middle connection (e.g. a road attached to the middle of another edge)
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private bool IsRampNode(Entity node) {
+            if (_ends.Count != 3)
+            {
+                return false;
+            }
+            if (EntityManager.TryGetComponent(node, out Upgraded nodeUpgraded) &&
+                (nodeUpgraded.m_Flags.m_General & (CompositionFlags.General.TrafficLights | CompositionFlags.General.AllWayStop)) != 0)
+            {
+                return false; // player asked for signals here
+            }
+            int rampIndex = -1;
+            bool rampFlowsIn = false;
+            for (int i = 0; i < _ends.Count; i++)
+            {
+                (Entity edge, bool isEnd) = _ends[i];
+                if (!EntityManager.TryGetComponent(edge, out Composition composition) || !EntityManager.HasComponent<RoadComposition>(composition.m_Edge))
+                {
+                    return false;
+                }
+                NetCompositionData edgeData = EntityManager.GetComponentData<NetCompositionData>(composition.m_Edge);
+                Entity nodeComposition = isEnd ? composition.m_EndNode : composition.m_StartNode;
+                if (EntityManager.TryGetComponent(nodeComposition, out NetCompositionData nodeData) &&
+                    (nodeData.m_Flags.m_General & (CompositionFlags.General.Roundabout | CompositionFlags.General.LevelCrossing)) != 0)
+                {
+                    return false;
+                }
+                bool forward = (edgeData.m_State & CompositionState.HasForwardRoadLanes) != 0;
+                bool backward = (edgeData.m_State & CompositionState.HasBackwardRoadLanes) != 0;
+                if ((edgeData.m_State & CompositionState.SeparatedCarriageways) != 0)
+                {
+                    if (!(forward && backward))
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    if (forward == backward || rampIndex != -1)
+                    {
+                        return false;
+                    }
+                    rampIndex = i;
+                    rampFlowsIn = forward == isEnd;
+                }
+            }
+            if (rampIndex == -1)
+            {
+                return false;
+            }
+            float2 rampDir = AwayFromNode(_ends[rampIndex]);
+            float2 mainDir = default;
+            float bestDot = float.MaxValue;
+            for (int i = 0; i < _ends.Count; i++)
+            {
+                if (i == rampIndex)
+                {
+                    continue;
+                }
+                float2 dir = AwayFromNode(_ends[i]);
+                float d = math.dot(rampDir, dir);
+                if (d < bestDot)
+                {
+                    bestDot = d;
+                    mainDir = dir;
+                }
+            }
+            if (bestDot > -kMinCos)
+            {
+                return false;
+            }
+            float side = math.dot(rampDir, new float2(mainDir.y, -mainDir.x));
+            if (_cityConfigurationSystem.leftHandTraffic)
+            {
+                side = -side;
+            }
+            return rampFlowsIn ? side > 0.01f : side < -0.01f;
+        }
+
+        private float2 AwayFromNode((Entity edge, bool isEnd) end) {
+            Bezier4x3 bezier = EntityManager.GetComponentData<Curve>(end.edge).m_Bezier;
+            float2 dir = end.isEnd ? -MathUtils.EndTangent(bezier).xz : MathUtils.StartTangent(bezier).xz;
+            return math.normalizesafe(dir);
+        }
+
+        private void Apply(Entity node, bool hasMarker) {
+            bool changed = false;
+            JunctionlessRampNode marker = hasMarker ? EntityManager.GetComponentData<JunctionlessRampNode>(node) : default;
+            Upgraded nodeUpgraded = EntityManager.TryGetComponent(node, out Upgraded u) ? u : default;
+            if ((nodeUpgraded.m_Flags.m_General & CompositionFlags.General.RemoveTrafficLights) == 0)
+            {
+                nodeUpgraded.m_Flags.m_General |= CompositionFlags.General.RemoveTrafficLights;
+                SetUpgraded(node, nodeUpgraded);
+                marker.removedTrafficLights = true;
+                changed = true;
+            }
+            foreach ((Entity edge, bool isEnd) in _ends)
+            {
+                Upgraded edgeUpgraded = EntityManager.TryGetComponent(edge, out Upgraded eu) ? eu : default;
+                ref CompositionFlags.Side side = ref (isEnd ? ref edgeUpgraded.m_Flags.m_Right : ref edgeUpgraded.m_Flags.m_Left);
+                if ((side & CompositionFlags.Side.RemoveCrosswalk) != 0)
+                {
+                    continue;
+                }
+                side |= CompositionFlags.Side.RemoveCrosswalk;
+                SetUpgraded(edge, edgeUpgraded);
+                JunctionlessRampEdge edgeMarker = EntityManager.TryGetComponent(edge, out JunctionlessRampEdge em) ? em : default;
+                if (isEnd)
+                {
+                    edgeMarker.removedEndCrosswalk = true;
+                }
+                else
+                {
+                    edgeMarker.removedStartCrosswalk = true;
+                }
+                SetMarker(edge, edgeMarker);
+                changed = true;
+            }
+            if (!hasMarker || changed)
+            {
+                SetMarker(node, marker);
+            }
+            if (changed)
+            {
+                QueueRefresh(node);
+            }
+        }
+
+        private void Undo(Entity node) {
+            JunctionlessRampNode marker = EntityManager.GetComponentData<JunctionlessRampNode>(node);
+            if (marker.removedTrafficLights && EntityManager.TryGetComponent(node, out Upgraded nodeUpgraded))
+            {
+                nodeUpgraded.m_Flags.m_General &= ~CompositionFlags.General.RemoveTrafficLights;
+                SetUpgraded(node, nodeUpgraded);
+            }
+            EntityManager.RemoveComponent<JunctionlessRampNode>(node);
+            // _ends may be incomplete when CollectEnds bailed out, so walk the buffer again
+            DynamicBuffer<ConnectedEdge> edges = EntityManager.GetBuffer<ConnectedEdge>(node, true);
+            NativeArray<ConnectedEdge> edgeArray = edges.ToNativeArray(Allocator.Temp);
+            try
+            {
+                for (int i = 0; i < edgeArray.Length; i++)
+                {
+                    Entity edge = edgeArray[i].m_Edge;
+                    if (!EntityManager.TryGetComponent(edge, out JunctionlessRampEdge edgeMarker) || !EntityManager.TryGetComponent(edge, out Edge e))
+                    {
+                        continue;
+                    }
+                    bool isEnd = e.m_End == node;
+                    bool isStart = e.m_Start == node;
+                    Upgraded edgeUpgraded = EntityManager.TryGetComponent(edge, out Upgraded eu) ? eu : default;
+                    if (isEnd && edgeMarker.removedEndCrosswalk)
+                    {
+                        edgeUpgraded.m_Flags.m_Right &= ~CompositionFlags.Side.RemoveCrosswalk;
+                        edgeMarker.removedEndCrosswalk = false;
+                    }
+                    if (isStart && edgeMarker.removedStartCrosswalk)
+                    {
+                        edgeUpgraded.m_Flags.m_Left &= ~CompositionFlags.Side.RemoveCrosswalk;
+                        edgeMarker.removedStartCrosswalk = false;
+                    }
+                    SetUpgraded(edge, edgeUpgraded);
+                    if (edgeMarker.removedStartCrosswalk || edgeMarker.removedEndCrosswalk)
+                    {
+                        EntityManager.SetComponentData(edge, edgeMarker);
+                    }
+                    else
+                    {
+                        EntityManager.RemoveComponent<JunctionlessRampEdge>(edge);
+                    }
+                }
+            }
+            finally
+            {
+                edgeArray.Dispose();
+            }
+            QueueRefresh(node);
+        }
+
+        private void SetUpgraded(Entity entity, Upgraded upgraded) {
+            bool empty = upgraded.m_Flags.m_General == 0 && upgraded.m_Flags.m_Left == 0 && upgraded.m_Flags.m_Right == 0;
+            if (empty)
+            {
+                if (EntityManager.HasComponent<Upgraded>(entity))
+                {
+                    EntityManager.RemoveComponent<Upgraded>(entity);
+                }
+            }
+            else if (EntityManager.HasComponent<Upgraded>(entity))
+            {
+                EntityManager.SetComponentData(entity, upgraded);
+            }
+            else
+            {
+                EntityManager.AddComponentData(entity, upgraded);
+            }
+        }
+
+        private void SetMarker<T>(Entity entity, T marker) where T : unmanaged, IComponentData {
+            if (EntityManager.HasComponent<T>(entity))
+            {
+                EntityManager.SetComponentData(entity, marker);
+            }
+            else
+            {
+                EntityManager.AddComponentData(entity, marker);
+            }
+        }
+
+        private void QueueRefresh(Entity node) {
+            _refreshSystem.Queue(node);
+            DynamicBuffer<ConnectedEdge> edges = EntityManager.GetBuffer<ConnectedEdge>(node, true);
+            for (int i = 0; i < edges.Length; i++)
+            {
+                _refreshSystem.Queue(edges[i].m_Edge);
+            }
+        }
+    }
+
+    /// <summary>
+    /// NON-STOCK: tags entities changed by <see cref="RampNodeSystem"/> as Updated at the start of the next frame's
+    /// modification pipeline, so compositions, geometry and lanes are rebuilt with the new upgrade flags.
+    /// </summary>
+    public partial class RampNodeRefreshSystem : GameSystemBase
+    {
+        private readonly HashSet<Entity> _pending = new HashSet<Entity>();
+
+        public void Queue(Entity entity) {
+            _pending.Add(entity);
+        }
+
+        protected override void OnUpdate() {
+            if (_pending.Count == 0)
+            {
+                return;
+            }
+            foreach (Entity entity in _pending)
+            {
+                if (EntityManager.Exists(entity) && !EntityManager.HasComponent<Deleted>(entity) && !EntityManager.HasComponent<Updated>(entity))
+                {
+                    EntityManager.AddComponent<Updated>(entity);
+                }
+            }
+            _pending.Clear();
+        }
+    }
+}
