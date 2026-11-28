@@ -1317,7 +1317,7 @@ namespace Traffic.Systems
                                                     bool forceRoadOnly = (connection.method & (PathMethod.Road | PathMethod.Track)) == PathMethod.Road;
                                                     if (CreateNodeLane(chunkIndex, ref idx, ref random4, ref curviness, ref isSkipped, entity3, laneBuffer, middleConnections, cs, ct, intersectionFlags2, group, 0, connection.isUnsafe, false,
                                                         tempComponents.Length != 0, trackOnly, yield2, ownerTemp3, isTurn, right, gentle, uturn, false, isLeftLimit, isRightLimit, merge.x, merge.y, false, RoadTypes.None,
-                                                        /*NON-STOCK*/forceRoadOnly))
+                                                        /*NON-STOCK*/forceRoadOnly, isUserConnection: true))
                                                     {
                                                         createdConnections.Add(key);
                                                         /*NON-STOCK*/
@@ -5740,6 +5740,12 @@ namespace Traffic.Systems
             private const float kJunctionlessRampMinCos = 0.766f;
 
             private bool IsJunctionlessRampNode(StackList<EdgeIteratorValueSorted> edges) {
+                return IsJunctionlessRampNode(edges, out _, out _);
+            }
+
+            private bool IsJunctionlessRampNode(StackList<EdgeIteratorValueSorted> edges, out Entity rampEdge, out Entity mainEdge) {
+                rampEdge = Entity.Null;
+                mainEdge = Entity.Null;
                 if (edges.Length != 3)
                 {
                     return false;
@@ -5791,6 +5797,7 @@ namespace Traffic.Systems
                 }
                 float2 rampDir = AwayFromNodeDirection(edges[rampIndex]);
                 float2 mainDir = default(float2);
+                Entity bestMain = Entity.Null;
                 float bestDot = float.MaxValue;
                 for (int i = 0; i < edges.Length; i++)
                 {
@@ -5804,6 +5811,7 @@ namespace Traffic.Systems
                     {
                         bestDot = d;
                         mainDir = dir;
+                        bestMain = edges[i].m_Edge;
                     }
                 }
                 // Only shallow joins count as ramps; a near-perpendicular side road stays a normal intersection.
@@ -5818,7 +5826,56 @@ namespace Traffic.Systems
                 {
                     side = -side;
                 }
-                return rampFlowsIn ? side > 0.01f : side < -0.01f;
+                if (!(rampFlowsIn ? side > 0.01f : side < -0.01f))
+                {
+                    return false;
+                }
+                rampEdge = edges[rampIndex].m_Edge;
+                mainEdge = bestMain;
+                return true;
+            }
+
+            private Entity m_RampCacheNode;
+            private bool m_RampCacheIsRamp;
+            private Entity m_RampCacheRampEdge;
+            private Entity m_RampCacheMainEdge;
+
+            /// <summary>
+            /// At a junctionless ramp node the ramp only connects to the near carriageway (the main edge it merges onto or
+            /// splits from), and main road traffic cannot U-turn across the median.
+            /// </summary>
+            private bool IsBlockedAtRampNode(Entity node, Entity sourceEdge, Entity targetEdge, bool isUTurn) {
+                if (node != m_RampCacheNode)
+                {
+                    m_RampCacheNode = node;
+                    m_RampCacheIsRamp = false;
+                    m_RampCacheRampEdge = Entity.Null;
+                    m_RampCacheMainEdge = Entity.Null;
+                    if (m_Edges.HasBuffer(node) && m_NodeData.HasComponent(node))
+                    {
+                        EdgeIterator edgeIterator = new EdgeIterator(Entity.Null, node, m_Edges, m_EdgeData, m_TempData, m_HiddenData);
+                        StackList<EdgeIteratorValueSorted> list = stackalloc EdgeIteratorValueSorted[edgeIterator.GetMaxCount()];
+                        edgeIterator.AddSorted(ref m_BuildOrderData, ref list);
+                        m_RampCacheIsRamp = IsJunctionlessRampNode(list, out m_RampCacheRampEdge, out m_RampCacheMainEdge);
+                    }
+                }
+                if (!m_RampCacheIsRamp)
+                {
+                    return false;
+                }
+                if (isUTurn)
+                {
+                    return true;
+                }
+                if (sourceEdge == m_RampCacheRampEdge)
+                {
+                    return targetEdge != m_RampCacheMainEdge;
+                }
+                if (targetEdge == m_RampCacheRampEdge)
+                {
+                    return sourceEdge != m_RampCacheMainEdge;
+                }
+                return false;
             }
 
             private float2 AwayFromNodeDirection(EdgeIteratorValueSorted value) {
@@ -7742,8 +7799,14 @@ namespace Traffic.Systems
             private bool CreateNodeLane(int jobIndex, ref int nodeLaneIndex, ref Unity.Mathematics.Random random, ref float curviness, ref bool isSkipped, Entity owner, LaneBuffer laneBuffer, NativeList<MiddleConnection> middleConnections,
                 ConnectPosition sourcePosition, ConnectPosition targetPosition, CompositionFlags intersectionFlags, uint group, ushort laneIndex, bool isUnsafe, bool isForbidden, bool isTemp, bool trackOnly, int yield, Temp ownerTemp, bool isTurn,
                 bool isRight, bool isGentle, bool isUTurn, bool isRoundabout, bool isLeftLimit, bool isRightLimit, bool isMergeLeft, bool isMergeRight, bool fixedTangents, RoadTypes roadPassThrough,
-                /*NON-STOCK*/bool forceRoadOnly = false, bool forceBicycleOnlyMaster = false
+                /*NON-STOCK*/bool forceRoadOnly = false, bool forceBicycleOnlyMaster = false, bool isUserConnection = false
             ) {
+                /*NON-STOCK: junctionless ramps, no turns into the far carriageway and no U-turns*/
+                if (!isUserConnection && (sourcePosition.m_LaneData.m_Flags & targetPosition.m_LaneData.m_Flags & LaneFlags.Road) != 0 &&
+                    IsBlockedAtRampNode(owner, sourcePosition.m_Owner, targetPosition.m_Owner, isUTurn))
+                {
+                    return false;
+                }
                 NetCompositionData netCompositionData = m_PrefabCompositionData[sourcePosition.m_NodeComposition];
                 NetCompositionData netCompositionData2 = m_PrefabCompositionData[targetPosition.m_NodeComposition];
                 if (isUTurn && (netCompositionData.m_State & CompositionState.BlockUTurn) != 0)
