@@ -197,7 +197,7 @@ namespace Traffic.Systems.JunctionlessRamps
             foreach ((Entity edge, bool isEnd) in _ends)
             {
                 Upgraded edgeUpgraded = EntityManager.TryGetComponent(edge, out Upgraded eu) ? eu : default;
-                ref CompositionFlags.Side side = ref (isEnd ? ref edgeUpgraded.m_Flags.m_Right : ref edgeUpgraded.m_Flags.m_Left);
+                ref CompositionFlags.Side side = ref (CrosswalkSideIsLeft(edge, isEnd) ? ref edgeUpgraded.m_Flags.m_Left : ref edgeUpgraded.m_Flags.m_Right);
                 if ((side & CompositionFlags.Side.RemoveCrosswalk) != 0)
                 {
                     continue;
@@ -251,12 +251,12 @@ namespace Traffic.Systems.JunctionlessRamps
                     Upgraded edgeUpgraded = EntityManager.TryGetComponent(edge, out Upgraded eu) ? eu : default;
                     if (isEnd && edgeMarker.removedEndCrosswalk)
                     {
-                        edgeUpgraded.m_Flags.m_Right &= ~CompositionFlags.Side.RemoveCrosswalk;
+                        ClearCrosswalkFlag(ref edgeUpgraded, CrosswalkSideIsLeft(edge, true));
                         edgeMarker.removedEndCrosswalk = false;
                     }
                     if (isStart && edgeMarker.removedStartCrosswalk)
                     {
-                        edgeUpgraded.m_Flags.m_Left &= ~CompositionFlags.Side.RemoveCrosswalk;
+                        ClearCrosswalkFlag(ref edgeUpgraded, CrosswalkSideIsLeft(edge, false));
                         edgeMarker.removedStartCrosswalk = false;
                     }
                     SetUpgraded(edge, edgeUpgraded);
@@ -275,6 +275,30 @@ namespace Traffic.Systems.JunctionlessRamps
                 edgeArray.Dispose();
             }
             QueueRefresh(node);
+        }
+
+        /// <summary>
+        /// Which side flag of the edge's Upgraded holds the crosswalk for this end. Same rule as Node Controller:
+        /// the node composition's Invert flag (handedness XOR start), falling back to start = left.
+        /// </summary>
+        private bool CrosswalkSideIsLeft(Entity edge, bool isEnd) {
+            if (EntityManager.TryGetComponent(edge, out Composition composition) &&
+                EntityManager.TryGetComponent(isEnd ? composition.m_EndNode : composition.m_StartNode, out NetCompositionData nodeData))
+            {
+                return (nodeData.m_Flags.m_General & CompositionFlags.General.Invert) != 0;
+            }
+            return !isEnd;
+        }
+
+        private static void ClearCrosswalkFlag(ref Upgraded upgraded, bool left) {
+            if (left)
+            {
+                upgraded.m_Flags.m_Left &= ~CompositionFlags.Side.RemoveCrosswalk;
+            }
+            else
+            {
+                upgraded.m_Flags.m_Right &= ~CompositionFlags.Side.RemoveCrosswalk;
+            }
         }
 
         private void SetUpgraded(Entity entity, Upgraded upgraded) {
@@ -342,6 +366,20 @@ namespace Traffic.Systems.JunctionlessRamps
                 }
             }
             _pending.Clear();
+        }
+    }
+
+    internal static class RampEntityManagerExtensions
+    {
+        // EntityManager has no TryGetComponent in the game's Entities version
+        public static bool TryGetComponent<T>(this EntityManager entityManager, Entity entity, out T component) where T : unmanaged, IComponentData {
+            if (entityManager.HasComponent<T>(entity))
+            {
+                component = entityManager.GetComponentData<T>(entity);
+                return true;
+            }
+            component = default;
+            return false;
         }
     }
 }
