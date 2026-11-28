@@ -5732,9 +5732,13 @@ namespace Traffic.Systems
             /*NON-STOCK: junctionless ramps on divided roads*/
             /// <summary>
             /// A node qualifies when it joins exactly two divided (separated carriageway) two-way road edges and one
-            /// one-way road edge that sits on the traffic side and flows with the carriageway it joins or leaves.
+            /// one-way road edge that sits on the traffic side, meets the main road at a shallow angle (40 degrees or less)
+            /// and flows with the carriageway it joins or leaves.
             /// Traffic lights, roundabouts and level crossings at the node opt it out.
             /// </summary>
+            // cos(40 degrees): the widest angle between a ramp and the main road that still counts as a ramp
+            private const float kJunctionlessRampMinCos = 0.766f;
+
             private bool IsJunctionlessRampNode(StackList<EdgeIteratorValueSorted> edges) {
                 if (edges.Length != 3)
                 {
@@ -5801,6 +5805,12 @@ namespace Traffic.Systems
                         bestDot = d;
                         mainDir = dir;
                     }
+                }
+                // Only shallow joins count as ramps; a near-perpendicular side road stays a normal intersection.
+                // bestDot is -1 when the ramp runs exactly along the main road, 0 when perpendicular.
+                if (bestDot > -kJunctionlessRampMinCos)
+                {
+                    return false;
                 }
                 // mainDir: the main road edge that ramp traffic continues onto (on-ramp) or arrives from (off-ramp)
                 float side = math.dot(rampDir, new float2(mainDir.y, -mainDir.x)); // > 0: ramp lies right of mainDir
