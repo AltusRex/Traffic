@@ -370,6 +370,8 @@ namespace Traffic.Systems
                 m_NodeData = SystemAPI.GetComponentLookup<Node>(true),
                 m_EdgeData = SystemAPI.GetComponentLookup<Edge>(true),
                 m_CurveData = SystemAPI.GetComponentLookup<Curve>(true),
+                /*NON-STOCK: junctionless ramps*/
+                m_UpgradedData = SystemAPI.GetComponentLookup<Upgraded>(true),
                 m_ElevationData = SystemAPI.GetComponentLookup<Game.Net.Elevation>(true),
                 m_CompositionData = SystemAPI.GetComponentLookup<Composition>(true),
                 m_LaneData = SystemAPI.GetComponentLookup<Lane>(true),
@@ -547,6 +549,10 @@ namespace Traffic.Systems
 
             [ReadOnly]
             public ComponentLookup<Curve> m_CurveData;
+
+            /*NON-STOCK: junctionless ramps*/
+            [ReadOnly]
+            public ComponentLookup<Upgraded> m_UpgradedData;
 
             [ReadOnly]
             public ComponentLookup<Elevation> m_ElevationData;
@@ -5754,7 +5760,19 @@ namespace Traffic.Systems
                 {
                     return false;
                 }
-                const CompositionFlags.General blockingFlags = CompositionFlags.General.TrafficLights | CompositionFlags.General.Roundabout | CompositionFlags.General.LevelCrossing;
+                // Automatic traffic lights don't count: RampNodeSystem removes them a frame later, and blocking on them made the
+                // first lane build of a new junction a normal intersection. Only player-placed signals opt the node out.
+                const CompositionFlags.General blockingFlags = CompositionFlags.General.Roundabout | CompositionFlags.General.LevelCrossing;
+                if (edges.Length > 0 && m_EdgeData.HasComponent(edges[0].m_Edge))
+                {
+                    Edge firstEdge = m_EdgeData[edges[0].m_Edge];
+                    Entity node = edges[0].m_End ? firstEdge.m_End : firstEdge.m_Start;
+                    if (m_UpgradedData.HasComponent(node) &&
+                        (m_UpgradedData[node].m_Flags.m_General & (CompositionFlags.General.TrafficLights | CompositionFlags.General.AllWayStop)) != 0)
+                    {
+                        return false;
+                    }
+                }
                 int main0 = -1, main1 = -1, ramp0 = -1, ramp1 = -1;
                 bool ramp0FlowsIn = false, ramp1FlowsIn = false;
                 for (int i = 0; i < edges.Length; i++)
