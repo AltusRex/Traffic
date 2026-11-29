@@ -141,6 +141,12 @@ namespace Traffic
 
                     { _setting.GetOptionLabelLocaleID(nameof(ModSettings.ShowConnectionsOverlayWhenEditing)), "Preview lane connections with priorities" },
                     { _setting.GetOptionDescLocaleID(nameof(ModSettings.ShowConnectionsOverlayWhenEditing)), "Displays all lane connections along with their associated priority settings when editing intersection priorities" },
+                    { _setting.GetOptionLabelLocaleID(nameof(ModSettings.JunctionlessRamps)), "Automatic ramp junctions" },
+                    { _setting.GetOptionDescLocaleID(nameof(ModSettings.JunctionlessRamps)), "Which junctions get highway-style ramp rules when a one-way road joins or leaves at a shallow angle on the traffic side: merges yield, no traffic lights or crosswalks, no turns across the road. Placing traffic lights or an all-way stop yourself switches a junction back to normal. Applies to junctions built or changed after the setting is changed." },
+                    { _setting.GetEnumValueLocaleID(JunctionlessRampMode.Off), "Off" },
+                    { _setting.GetEnumValueLocaleID(JunctionlessRampMode.DividedOnly), "Divided roads only" },
+                    { _setting.GetEnumValueLocaleID(JunctionlessRampMode.MultiLaneNeckDown), "Divided roads + multi-lane roads that narrow" },
+                    { _setting.GetEnumValueLocaleID(JunctionlessRampMode.AnyMultiLane), "Divided roads + any multi-lane road" },
 
                     /* lane connector tool general tooltips */
                     { GetToolTooltipLocaleID("LaneConnector", nameof(LaneConnectorToolSystem.Tooltip.SelectIntersection)), "Select Intersection" },

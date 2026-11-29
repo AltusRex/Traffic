@@ -90,6 +90,10 @@ namespace Traffic
         [SettingsUISection(GeneralTab, OverlaysSection)]
         public bool ShowConnectionsOverlayWhenEditing { get; set; }
 
+        /*NON-STOCK: junctionless ramps*/
+        [SettingsUISection(GeneralTab, LaneConnectorSection)]
+        public JunctionlessRampMode JunctionlessRamps { get; set; } = JunctionlessRampMode.MultiLaneNeckDown;
+
         [SettingsUIButton()]
         [SettingsUISection(GeneralTab, OverlaysSection)]
         public bool ResetStyle
@@ -150,6 +154,7 @@ namespace Traffic
             FeedbackOutlineWidth = 0.3f;
             UseGameLanguage = true;
             UseVanillaToolActions = true;
+            JunctionlessRamps = JunctionlessRampMode.MultiLaneNeckDown;
         }
 
         public void OnUseGameLanguageSet(bool value)
@@ -233,5 +238,18 @@ namespace Traffic
             _localeManager = null;
             DisposeToolActionWatchers();
         }
+    }
+
+    /// <summary>NON-STOCK: which junctions get automatic ramp (merge/diverge) rules.</summary>
+    public enum JunctionlessRampMode
+    {
+        /// <summary>No automatic ramp junctions.</summary>
+        Off = 0,
+        /// <summary>Only divided roads (with a median or barrier).</summary>
+        DividedOnly = 1,
+        /// <summary>Divided roads, plus undivided roads with more than one lane in a direction where the road necks down to fewer lanes.</summary>
+        MultiLaneNeckDown = 2,
+        /// <summary>Divided roads, plus any undivided road with more than one lane in a direction.</summary>
+        AnyMultiLane = 3,
     }
 }

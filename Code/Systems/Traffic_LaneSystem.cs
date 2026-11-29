@@ -439,6 +439,8 @@ namespace Traffic.Systems
                 /*NON VANILLA - END*/
 
                 m_LeftHandTraffic = m_CityConfigurationSystem.leftHandTraffic,
+                /*NON-STOCK: junctionless ramps*/
+                m_RampJoinMode = (int)(ModSettings.Instance?.JunctionlessRamps ?? JunctionlessRampMode.MultiLaneNeckDown),
                 m_EditorMode = m_ToolSystem.actionMode.IsEditor(),
                 m_RandomSeed = RandomSeed.Next(),
                 m_DefaultTheme = m_CityConfigurationSystem.defaultTheme,
@@ -739,6 +741,9 @@ namespace Traffic.Systems
 
             [ReadOnly]
             public bool m_LeftHandTraffic;
+
+            /*NON-STOCK: junctionless ramps, JunctionlessRampMode*/
+            public int m_RampJoinMode;
 
             [ReadOnly]
             public bool m_EditorMode;
@@ -5756,7 +5761,7 @@ namespace Traffic.Systems
                 mainEdge1 = Entity.Null;
                 rampEdge2 = Entity.Null;
                 mainEdge2 = Entity.Null;
-                if (edges.Length < 3 || edges.Length > 4)
+                if (m_RampJoinMode == (int)JunctionlessRampMode.Off || edges.Length < 3 || edges.Length > 4)
                 {
                     return false;
                 }
@@ -5773,7 +5778,7 @@ namespace Traffic.Systems
                         return false;
                     }
                 }
-                int main0 = -1, main1 = -1, ramp0 = -1, ramp1 = -1;
+                int main0 = -1, main1 = -1, ramp0 = -1, ramp1 = -1; bool main0Divided = false, main1Divided = false;
                 bool ramp0FlowsIn = false, ramp1FlowsIn = false;
                 for (int i = 0; i < edges.Length; i++)
                 {
@@ -5798,12 +5803,13 @@ namespace Traffic.Systems
                     // classify by direction first: plain one-way roads also carry SeparatedCarriageways
                     if (forward && backward)
                     {
-                        if ((edgeData.m_State & CompositionState.SeparatedCarriageways) == 0)
+                        bool divided = (edgeData.m_State & CompositionState.SeparatedCarriageways) != 0;
+                        if (!divided && m_RampJoinMode < (int)JunctionlessRampMode.MultiLaneNeckDown)
                         {
                             return false; // undivided two-way road
                         }
-                        if (main0 == -1) main0 = i;
-                        else if (main1 == -1) main1 = i;
+                        if (main0 == -1) { main0 = i; main0Divided = divided; }
+                        else if (main1 == -1) { main1 = i; main1Divided = divided; }
                         else return false;
                     }
                     else
@@ -5823,6 +5829,14 @@ namespace Traffic.Systems
                 {
                     return false;
                 }
+                if (main0Divided != main1Divided)
+                {
+                    return false; // main roads must be of a similar type
+                }
+                if (!main0Divided && !UndividedMainsQualify(edges[main0].m_Edge, edges[main1].m_Edge))
+                {
+                    return false;
+                }
                 float2 referenceDir = AwayFromNodeDirection(edges[main0]);
                 if (!CheckRamp(edges, ramp0, ramp0FlowsIn, main0, main1, referenceDir, out mainEdge1, out float lateral0))
                 {
@@ -5838,6 +5852,41 @@ namespace Traffic.Systems
                     rampEdge2 = edges[ramp1].m_Edge;
                 }
                 return true;
+            }
+
+            /// <summary>
+            /// Undivided main roads need more than one lane in some direction, and in MultiLaneNeckDown mode the road must
+            /// narrow at the junction (the two main edges have different lane counts).
+            /// </summary>
+            private bool UndividedMainsQualify(Entity edge0, Entity edge1) {
+                CountRoadLanes(edge0, out int f0, out int b0);
+                CountRoadLanes(edge1, out int f1, out int b1);
+                if (math.max(math.max(f0, b0), math.max(f1, b1)) < 2)
+                {
+                    return false;
+                }
+                return m_RampJoinMode != (int)JunctionlessRampMode.MultiLaneNeckDown || f0 + b0 != f1 + b1;
+            }
+
+            private void CountRoadLanes(Entity edge, out int forward, out int backward) {
+                forward = 0;
+                backward = 0;
+                Entity composition = m_CompositionData[edge].m_Edge;
+                if (!m_PrefabCompositionLanes.HasBuffer(composition))
+                {
+                    return;
+                }
+                DynamicBuffer<NetCompositionLane> lanes = m_PrefabCompositionLanes[composition];
+                for (int i = 0; i < lanes.Length; i++)
+                {
+                    LaneFlags flags = lanes[i].m_Flags;
+                    if ((flags & LaneFlags.Road) == 0 || (flags & LaneFlags.Slave) != 0)
+                    {
+                        continue;
+                    }
+                    if ((flags & LaneFlags.Invert) != 0) backward++;
+                    else forward++;
+                }
             }
 
             private bool CheckRamp(StackList<EdgeIteratorValueSorted> edges, int ramp, bool rampFlowsIn, int main0, int main1, float2 referenceDir, out Entity mainEdge, out float lateral) {

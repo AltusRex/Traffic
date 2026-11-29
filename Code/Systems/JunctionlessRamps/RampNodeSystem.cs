@@ -135,7 +135,7 @@ namespace Traffic.Systems.JunctionlessRamps
         }
 
         private bool IsRampNode(Entity node) {
-            if (_ends.Count < 3 || _ends.Count > 4)
+            if (RampJoinMode == (int)JunctionlessRampMode.Off || _ends.Count < 3 || _ends.Count > 4)
             {
                 return false;
             }
@@ -144,7 +144,7 @@ namespace Traffic.Systems.JunctionlessRamps
             {
                 return false; // player asked for signals here
             }
-            int main0 = -1, main1 = -1, ramp0 = -1, ramp1 = -1;
+            int main0 = -1, main1 = -1, ramp0 = -1, ramp1 = -1; bool main0Divided = false, main1Divided = false;
             bool ramp0FlowsIn = false, ramp1FlowsIn = false;
             for (int i = 0; i < _ends.Count; i++)
             {
@@ -165,12 +165,13 @@ namespace Traffic.Systems.JunctionlessRamps
                 // classify by direction first: plain one-way roads also carry SeparatedCarriageways
                 if (forward && backward)
                 {
-                    if ((edgeData.m_State & CompositionState.SeparatedCarriageways) == 0)
+                    bool divided = (edgeData.m_State & CompositionState.SeparatedCarriageways) != 0;
+                    if (!divided && RampJoinMode < (int)JunctionlessRampMode.MultiLaneNeckDown)
                     {
                         return false; // undivided two-way road
                     }
-                    if (main0 == -1) main0 = i;
-                    else if (main1 == -1) main1 = i;
+                    if (main0 == -1) { main0 = i; main0Divided = divided; }
+                    else if (main1 == -1) { main1 = i; main1Divided = divided; }
                     else return false;
                 }
                 else
@@ -189,6 +190,14 @@ namespace Traffic.Systems.JunctionlessRamps
             {
                 return false;
             }
+            if (main0Divided != main1Divided)
+            {
+                return false; // main roads must be of a similar type
+            }
+            if (!main0Divided && !UndividedMainsQualify(_ends[main0].edge, _ends[main1].edge))
+            {
+                return false;
+            }
             float2 referenceDir = AwayFromNode(_ends[main0]);
             if (!CheckRamp(ramp0, ramp0FlowsIn, main0, main1, referenceDir, out float lateral0))
             {
@@ -199,6 +208,39 @@ namespace Traffic.Systems.JunctionlessRamps
                 return false; // second ramp must be on the other side of the road
             }
             return true;
+        }
+
+        private int RampJoinMode => (int)(ModSettings.Instance?.JunctionlessRamps ?? JunctionlessRampMode.MultiLaneNeckDown);
+
+        private bool UndividedMainsQualify(Entity edge0, Entity edge1) {
+            CountRoadLanes(edge0, out int f0, out int b0);
+            CountRoadLanes(edge1, out int f1, out int b1);
+            if (math.max(math.max(f0, b0), math.max(f1, b1)) < 2)
+            {
+                return false;
+            }
+            return RampJoinMode != (int)JunctionlessRampMode.MultiLaneNeckDown || f0 + b0 != f1 + b1;
+        }
+
+        private void CountRoadLanes(Entity edge, out int forward, out int backward) {
+            forward = 0;
+            backward = 0;
+            Entity composition = EntityManager.GetComponentData<Composition>(edge).m_Edge;
+            if (!EntityManager.HasBuffer<NetCompositionLane>(composition))
+            {
+                return;
+            }
+            DynamicBuffer<NetCompositionLane> lanes = EntityManager.GetBuffer<NetCompositionLane>(composition, true);
+            for (int i = 0; i < lanes.Length; i++)
+            {
+                LaneFlags flags = lanes[i].m_Flags;
+                if ((flags & LaneFlags.Road) == 0 || (flags & LaneFlags.Slave) != 0)
+                {
+                    continue;
+                }
+                if ((flags & LaneFlags.Invert) != 0) backward++;
+                else forward++;
+            }
         }
 
         private bool CheckRamp(int ramp, bool rampFlowsIn, int main0, int main1, float2 referenceDir, out float lateral) {
